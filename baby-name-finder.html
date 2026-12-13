@@ -40,6 +40,10 @@ label.flabel{display:block;font-size:.85rem;font-weight:600;color:var(--muted);m
 .toolbar button{padding:8px 14px;border-radius:20px;border:1.5px solid var(--accent);background:#fff;color:var(--accent);font-weight:600;cursor:pointer;font-size:.85rem}
 .toolbar button:hover{background:var(--accent);color:#fff}
 .search-note{color:var(--muted);font-size:.9rem;margin:0 2px 14px;min-height:1.2em}
+.google-search{margin:0 0 16px}
+.google-btn{display:inline-flex;align-items:center;gap:8px;padding:12px 18px;border-radius:999px;background:#fff;border:2px solid var(--accent);color:var(--accent);font-weight:800;text-decoration:none;box-shadow:var(--shadow)}
+.google-btn:hover{background:var(--accent);color:#fff}
+.section-heading{grid-column:1/-1;font-size:1.05rem;font-weight:800;color:var(--accent);margin:8px 2px 0}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(250px,1fr));gap:14px}
 .card{background:var(--card);border-radius:16px;box-shadow:var(--shadow);padding:16px;position:relative;border:2px solid transparent;transition:all .2s}
 .card.checked{border-color:var(--accent)}
@@ -94,6 +98,7 @@ footer a{color:var(--accent);font-weight:700;text-decoration:none}
     <button onclick="clearSelection()">✕ Clear selection</button>
   </div>
   <div class="search-note" id="searchNote"></div>
+  <div class="google-search" id="googleSearch"></div>
   <div class="grid" id="grid"></div>
   <div class="empty" id="empty" style="display:none"></div>
 </div>
@@ -198,24 +203,126 @@ function namesFor(countryName,g){
 function keyOf(n){
   return n.gender+"|"+normalizeName(n.name);
 }
-function matchType(name,q){
-  if(!q)return -1;
+/* Common spelling variants. The first spelling in each group is the
+   canonical form used only for matching; cards keep their database spelling. */
+const NAME_VARIANT_GROUPS=[
+  ["muhammad","mohammad","mohammed","mohamed","muhammed","muhamad","mohamad","mehmet"],
+  ["ahmed","ahmad","ahmet","achmad"],
+  ["fatima","fatimah","fathima","fatema","fatma"],
+  ["ayesha","aisha","aishah","aysha","ayse","aisyah"],
+  ["yusuf","yousuf","yousaf","yousef","youssef","yusif","joseph"],
+  ["ibrahim","ibraheem","ebrahim","abraham"],
+  ["maryam","mariam","maryem","maria"],
+  ["zainab","zaynab","zeinab","zeynep"],
+  ["khadija","khadijah","hatice"],
+  ["hassan","hasan"],
+  ["hussain","husain","husayn","hossein","hussein"],
+  ["umar","omar","omer","umer"],
+  ["usman","uthman","osman","othman"],
+  ["sara","sarah","sahra"],
+  ["hana","hannah","hanna"],
+  ["noor","nur","nour"],
+  ["layla","laila","leila","leyla"],
+  ["amina","ameena","aminah"],
+  ["sumayya","sumaiya","sumaya"],
+  ["ruqayya","ruqaiya","ruqayyah"],
+  ["abdullah","abdallah","abdulla"],
+  ["abdurrahman","abdulrahman","abdulrehman","abdurrehman"],
+  ["khalid","khaled"],
+  ["tariq","tarek","tarik"],
+  ["bilal","belal"],
+  ["hamza","hamzah","hamzeh"],
+  ["mustafa","mustapha","mostafa"],
+  ["ismail","ismael","ishmael"],
+  ["ishaq","isaac","isaak"],
+  ["yaqub","yaqoob","yakub","jacob"],
+  ["musa","mousa","moses"],
+  ["isa","eesa","jesus"],
+  ["adam","aadam"],
+  ["hawwa","hawa","eve"],
+  ["zoya","zoia","zoyaa"],
+  ["elif","alif"],
+  ["zaviyar","zaviar","zawiyar"],
+  ["aariz","ariz"],
+  ["arham","arhaam"],
+  ["ayan","ayaan","ayyan"],
+  ["inaya","inaaya","inayah"],
+  ["anaya","anaaya"],
+  ["aliza","aleeza","alizeh"],
+  ["mahnoor","mahinur"],
+  ["hoorain","hurain"],
+  ["safa","safaa"],
+  ["marwa","marwah"],
+  ["huda","hudaa"],
+  ["iman","imaan","eman"],
+  ["iqra","ikra"],
+  ["sidra","sidrah"],
+  ["bushra","bushrah"],
+  ["shazia","shaziya"],
+  ["nadia","nadiya","nadya"],
+  ["sana","sanaa","thana"],
+  ["hira","hiraa"],
+  ["maham","mahum"],
+  ["komal","kumal"],
+["uswa","uswah","oswa"]
+];
+const NAME_VARIANTS={};
+const NAME_VARIANT_FORMS={};
+NAME_VARIANT_GROUPS.forEach(group=>{
+  NAME_VARIANT_FORMS[group[0]]=group;
+  group.forEach(v=>{NAME_VARIANTS[v]=group[0]});
+});
+function canonicalName(name){
   const n=normalizeName(name);
-  if(n===q)return 0;
-  if(n.startsWith(q))return 1;
-  if(q.length>1&&n.includes(q))return 2;
-  return -1;
+  return NAME_VARIANTS[n]||n;
 }
-function detailMatchType(detail,q,rawQuery){
-  const byName=matchType(detail.name,q);
-  if(byName>=0)return byName;
+function levenshtein(a,b,limit){
+  if(Math.abs(a.length-b.length)>limit)return limit+1;
+  let prev=Array.from({length:b.length+1},(_,i)=>i);
+  for(let i=1;i<=a.length;i++){
+    const cur=[i];
+    let rowMin=cur[0];
+    for(let j=1;j<=b.length;j++){
+      cur[j]=Math.min(
+        prev[j]+1,
+        cur[j-1]+1,
+        prev[j-1]+(a[i-1]===b[j-1]?0:1)
+      );
+      rowMin=Math.min(rowMin,cur[j]);
+    }
+    if(rowMin>limit)return limit+1;
+    prev=cur;
+  }
+  return prev[b.length];
+}
+function matchInfo(name,q){
+  if(!q)return null;
+  const n=normalizeName(name);
+  const canonical=canonicalName(name);
+  const canonicalQuery=canonicalName(q);
+  const forms=NAME_VARIANT_FORMS[canonical]||[n];
+  if(n===q)return {type:0,kind:"exact",distance:0};
+  if(canonical===canonicalQuery)return {type:1,kind:"variant",distance:0};
+  if(q.length>=2&&(n.startsWith(q)||canonical.startsWith(q)||forms.some(v=>v.startsWith(q))))
+    return {type:2,kind:"prefix",distance:0};
+  if(q.length>1&&(n.includes(q)||canonical.includes(q)||forms.some(v=>v.includes(q))))
+    return {type:3,kind:"contains",distance:0};
+  if(q.length>=4){
+    const distance=Math.min(levenshtein(n,q,2),levenshtein(canonical,canonicalQuery,2));
+    if(distance<=2)return {type:4,kind:"similar",distance};
+  }
+  return null;
+}
+function detailMatchInfo(detail,q,rawQuery){
+  const byName=matchInfo(detail.name,q);
+  if(byName)return byName;
   const raw=String(rawQuery||"").trim();
   if(raw&&detail.urdu){
-    if(detail.urdu===raw)return 0;
-    if(detail.urdu.startsWith(raw))return 1;
-    if(detail.urdu.includes(raw))return 2;
+    if(detail.urdu===raw)return {type:0,kind:"exact",distance:0};
+    if(detail.urdu.startsWith(raw))return {type:2,kind:"prefix",distance:0};
+    if(detail.urdu.includes(raw))return {type:3,kind:"contains",distance:0};
   }
-  return -1;
+  return null;
 }
 function searchGlobal(q,letterFilter){
   const nq=normalizeName(q);
@@ -223,26 +330,44 @@ function searchGlobal(q,letterFilter){
   const poolKeys=countryPools(country);
   const candidates=new Map();
   const addCandidate=(detail,relevance)=>{
-    const type=detailMatchType(detail,nq,q);
-    if(type<0)return;
-    const key=normalizeName(detail.name);
-    const score=type*10000+relevance*100+Math.min(detail.idx||0,99);
+    const match=detailMatchInfo(detail,nq,q);
+    if(!match)return;
+    detail.matchKind=match.kind;
+    detail.matchDistance=match.distance;
+    const key=detail.gender+"|"+normalizeName(detail.name);
+    const genderPenalty=detail.gender===gender?0:1;
+    const score=match.type*100000+genderPenalty*10000+relevance*100+
+      match.distance*10+Math.min(detail.idx||0,99);
     const old=candidates.get(key);
-    if(!old||score<old.score)candidates.set(key,{detail,score,type});
+    if(!old||score<old.score)candidates.set(key,{detail,score,type:match.type,kind:match.kind});
   };
   currentNames.forEach(n=>addCandidate(n,0));
   Object.keys(DATA.pools).forEach(poolKey=>{
     const relevance=poolKeys.includes(poolKey)?1+poolKeys.indexOf(poolKey):20;
-    DATA.pools[poolKey][gender].forEach((entry,idx)=>{
-      if(matchType(entry[0],nq)<0&&!(entry[2]&&entry[2].includes(q.trim())))return;
-      addCandidate(makeDetail(entry,poolKey,idx,idx+1,"All countries",gender,false),relevance);
+    ["girl","boy"].forEach(detailGender=>{
+      DATA.pools[poolKey][detailGender].forEach((entry,idx)=>{
+        addCandidate(
+          makeDetail(entry,poolKey,idx,idx+1,"All countries",detailGender,false),
+          relevance
+        );
+      });
     });
   });
   const sorted=[...candidates.values()].sort((a,b)=>a.score-b.score||a.detail.name.localeCompare(b.detail.name));
-  const filtered=letterFilter?sorted.filter(x=>normalizeName(x.detail.name).startsWith(letterFilter.toLowerCase())):sorted;
+  const letterFiltered=letterFilter
+    ? sorted.filter(x=>normalizeName(x.detail.name).startsWith(letterFilter.toLowerCase()))
+    : sorted;
+  const hasExact=letterFiltered.some(x=>x.type<=1);
+  const similarLimit=hasExact?12:30;
+  let similarSeen=0;
+  const filtered=letterFiltered.filter(x=>{
+    if(x.kind!=="similar")return true;
+    similarSeen++;
+    return similarSeen<=similarLimit;
+  });
   return {
     list:filtered.slice(0,200).map(x=>x.detail),
-    exact:sorted.some(x=>x.type===0),
+    exact:sorted.some(x=>x.type<=1),
     total:filtered.length
   };
 }
@@ -250,6 +375,15 @@ function searchGlobal(q,letterFilter){
 function cardHTML(n){
   const k=keyOf(n), checked=selected.has(k), z=n.zodiac||zodiacFor(n.name);
   const rankLabel=n.web?"FOUND VIA WEB SEARCH":(n.inCurrent?"#"+n.rank+" POPULAR":escapeHTML(n.origin).toUpperCase());
+  const categoryLabel=n.gender==="girl"?"👧 Girl":"👦 Boy";
+  const locationLabel=n.inCurrent?n.country:n.origin;
+  const matchChip=n.matchKind==="variant"
+    ? '<span class="chip">Spelling variant</span>'
+    : n.matchKind==="similar"
+      ? '<span class="chip">Similar name</span>'
+      : n.matchKind==="exact"&&query
+        ? '<span class="chip">Exact match</span>'
+        : "";
   return `<div class="card${checked?" checked":""}" data-card-key="${encodeURIComponent(k)}">
     <input type="checkbox" class="check" data-key="${encodeURIComponent(k)}" ${checked?"checked":""} aria-label="Select ${escapeHTML(n.name)}">
     <div class="rank">${rankLabel}</div>
@@ -261,10 +395,12 @@ function cardHTML(n){
     <div class="meaning-ur" dir="rtl" lang="ur">${escapeHTML(n.meaningUr)}</div>
     <div class="zodiac"><b>${z.symbol} Star Sign:</b> ${z.sign} (${z.urduName} <span class="burj-ur" dir="rtl" lang="ur">${z.urduScript}</span>) — ${z.trait}</div>
     <div class="chips">
+      <span class="chip">${categoryLabel} · ${escapeHTML(locationLabel)}</span>
       <span class="chip">🌍 ${escapeHTML(n.origin)}</span>
       <span class="chip">🍀 Lucky ${n.lucky}</span>
       <span class="chip">✨ ${escapeHTML(n.trait)}</span>
-      ${n.web?'<span class="chip">🔎 Wikipedia</span>':(!n.inCurrent&&query?'<span class="chip">Found in full database</span>':"")}
+      ${matchChip}
+      ${n.web?`<span class="chip">🔎 ${escapeHTML(n.webSource||"Web")}</span>`:(!n.inCurrent&&query?'<span class="chip">Found in full database</span>':"")}
     </div>
   </div>`;
 }
@@ -275,10 +411,10 @@ function render(){
   if(query){
     const found=searchGlobal(query,letter);
     list=found.list;
-    if(webResult&&webResult.queryNorm===normalizeName(query)&&webResult.rawQuery===query&&webResult.gender===gender){
+    if(webResult&&webResult.queryNorm===normalizeName(query)&&webResult.rawQuery===query&&webResult.requestedGender===gender){
       list=[webResult.detail].concat(list.filter(n=>normalizeName(n.name)!==normalizeName(webResult.detail.name))).slice(0,200);
     }
-    note="Searching the full name database for "+(gender==="girl"?"girl":"boy")+" names, with "+country+" matches shown first.";
+    note="Searching all boy and girl names in the full database, including spelling variants and similar names, with "+country+" "+(gender==="girl"?"girl":"boy")+" matches shown first.";
     if(found.total>200)note+=" Showing the best 200 of "+found.total+" matches.";
     if(webStatus)note+=" "+webStatus;
   }else{
@@ -293,12 +429,24 @@ function render(){
   empty.textContent=query
     ? (webStatus.includes("searching the web")
         ? "Searching the full database and the web…"
-        : "No matching name was found in the database or through web search. Please check the spelling or try another name.")
+        : "No matching name was found in the database or through web search. Please check the spelling, try another name, or use the Google search button above.")
     : "No names found for this letter. Please choose another letter.";
   document.getElementById("resultCount").textContent=
-    list.length+" "+(gender==="girl"?"girl":"boy")+" names"+(query?" found":" · "+country);
+    list.length+" names"+(query?" found":(" · "+(gender==="girl"?"girl":"boy")+" · "+country));
   document.getElementById("searchNote").textContent=note;
-  grid.innerHTML=list.map(cardHTML).join("");
+  const googleSearch=document.getElementById("googleSearch");
+  googleSearch.innerHTML=query
+    ? `<a class="google-btn" href="https://www.google.com/search?q=${encodeURIComponent(query+" name meaning in urdu")}" target="_blank" rel="noopener noreferrer">🔎 Search '${escapeHTML(query)}' on Google</a>`
+    : "";
+  let similarHeadingShown=false;
+  grid.innerHTML=list.map(n=>{
+    let heading="";
+    if(query&&n.matchKind==="similar"&&!similarHeadingShown){
+      heading='<div class="section-heading">Similar names</div>';
+      similarHeadingShown=true;
+    }
+    return heading+cardHTML(n);
+  }).join("");
   updateSelCount();
 }
 
@@ -412,17 +560,67 @@ async function wikipediaExtract(title){
   const page=pages.find(p=>p&&p.extract&&!p.missing);
   return page?{title:page.title,extract:page.extract.trim()}:"";
 }
+function stripHTML(s){
+  const el=document.createElement("div");
+  el.innerHTML=String(s||"");
+  return (el.textContent||"").replace(/\s+/g," ").trim();
+}
+async function wikipediaSearchTitles(q){
+  const phrases=[q+" given name",q+" name meaning"];
+  const titles=[];
+  const seen=new Set();
+  for(const phrase of phrases){
+    const params=new URLSearchParams({
+      action:"query",list:"search",srsearch:phrase,srlimit:"5",
+      format:"json",origin:"*"
+    });
+    const data=await fetchJSON("https://en.wikipedia.org/w/api.php?"+params.toString());
+    const results=data&&data.query&&Array.isArray(data.query.search)?data.query.search:[];
+    for(const result of results){
+      if(!result||!result.title||seen.has(result.title))continue;
+      const titleNorm=normalizeName(result.title);
+      const snippet=stripHTML(result.snippet);
+      const snippetLower=snippet.toLowerCase();
+      const relevant=titleNorm.includes(normalizeName(q))||
+        (snippetLower.includes(q.toLowerCase())&&
+          /\b(given name|personal name|first name|name meaning|means|meaning|origin)\b/.test(snippetLower));
+      if(relevant){
+        seen.add(result.title);
+        titles.push(result.title);
+      }
+    }
+    if(titles.length>=6)break;
+  }
+  return titles.slice(0,6);
+}
 async function wikipediaSearchExtract(q){
+  const titles=await wikipediaSearchTitles(q);
+  for(const title of titles){
+    const found=await wikipediaExtract(title);
+    if(found&&found.extract)return {...found,source:"Wikipedia"};
+  }
+  return "";
+}
+async function duckDuckGoExtract(q){
   const params=new URLSearchParams({
-    action:"query",generator:"search",gsrsearch:q+" given name",gsrlimit:"5",
-    prop:"extracts",exintro:"1",explaintext:"1",redirects:"1",format:"json",origin:"*"
+    q:q+" name meaning",format:"json",no_html:"1",skip_disambig:"1"
   });
-  const data=await fetchJSON("https://en.wikipedia.org/w/api.php?"+params.toString());
-  const pages=data&&data.query&&data.query.pages?Object.values(data.query.pages):[];
-  const page=pages
-    .filter(p=>p&&p.extract&&normalizeName(p.title).includes(normalizeName(q)))
-    .sort((a,b)=>(a.index||99)-(b.index||99))[0];
-  return page?{title:page.title,extract:page.extract.trim()}:"";
+  const data=await fetchJSON("https://api.duckduckgo.com/?"+params.toString());
+  const topics=[];
+  const collect=items=>{
+    (items||[]).forEach(item=>{
+      if(item&&item.Text)topics.push(item.Text);
+      if(item&&Array.isArray(item.Topics))collect(item.Topics);
+    });
+  };
+  collect(data&&data.RelatedTopics);
+  const candidates=[data&&data.AbstractText,data&&data.Definition,...topics]
+    .filter(Boolean)
+    .map(text=>String(text).replace(/\s+/g," ").trim());
+  const extract=candidates.find(text=>
+    text.length>40&&text.toLowerCase().includes(q.toLowerCase())
+  )||candidates.find(text=>text.length>40)||"";
+  return extract?{title:q,extract,source:"DuckDuckGo"}:"";
 }
 async function translateToUrdu(text){
   try{
@@ -441,24 +639,30 @@ async function lookupWebName(q,g,c,token){
       if(!item||!item.extract)return false;
       const text=item.extract.slice(0,700).toLowerCase();
       if(/may refer to|disambiguation/.test(text.slice(0,180)))return false;
-      const nameWords=/\b(given name|personal name|first name|masculine name|feminine name|male name|female name|boy'?s name|girl'?s name)\b/.test(text);
+      const nameWords=/\b(given name|personal name|first name|masculine name|feminine name|male name|female name|boy'?s name|girl'?s name|name meaning|means|meaning|origin|etymology)\b/.test(text);
       if(strictTitle&&!nameWords)return false;
-      const female=/\b(feminine|female|girl'?s|women'?s) (given )?name\b/.test(text);
-      const male=/\b(masculine|male|boy'?s|men'?s) (given )?name\b/.test(text);
-      if(g==="girl"&&male&&!female)return false;
-      if(g==="boy"&&female&&!male)return false;
       return true;
     };
     for(const title of [displayName+" (given name)",displayName+" (name)"]){
       if(token!==searchToken)return;
       found=await wikipediaExtract(title);
-      if(isNameArticle(found,false))break;
+      if(isNameArticle(found,false)){
+        found={...found,source:"Wikipedia"};
+        break;
+      }
       found="";
     }
     if(!found){
       if(token!==searchToken)return;
       const searched=await wikipediaSearchExtract(displayName);
       if(isNameArticle(searched,true))found=searched;
+    }
+    if(!found){
+      if(token!==searchToken)return;
+      try{
+        const duck=await duckDuckGoExtract(displayName);
+        if(isNameArticle(duck,true))found=duck;
+      }catch(e){/* DuckDuckGo is only a secondary source */}
     }
     if(token!==searchToken)return;
     if(!found||!found.extract){
@@ -473,20 +677,26 @@ async function lookupWebName(q,g,c,token){
     const originMatch=clean.match(/\b(?:of|from)\s+([A-Z][a-z]+(?:\s+[A-Z][a-z]+)?)\s+origin\b/);
     const meaningUr=await translateToUrdu(meaning);
     if(token!==searchToken)return;
+    const source=found.source||"Wikipedia";
+    const lowerClean=clean.toLowerCase();
+    const female=/\b(feminine|female|girl'?s|women'?s) (given )?name\b/.test(lowerClean);
+    const male=/\b(masculine|male|boy'?s|men'?s) (given )?name\b/.test(lowerClean);
+    const detailGender=female&&!male?"girl":(male&&!female?"boy":g);
     const detail={
       name:displayName,
       meaning,
       urdu:"",
       meaningUr,
-      origin:originMatch?originMatch[1]+" (via Wikipedia)":"Wikipedia",
+      origin:originMatch?originMatch[1]+" (via "+source+")":source,
       pool:"web",idx:0,rank:0,
-      country:c,gender:g,inCurrent:false,web:true,
+      country:c,gender:detailGender,inCurrent:false,web:true,webSource:source,
+      matchKind:"web",matchDistance:0,
       lucky:(hash(displayName)%9)+1,
       trait:TRAITS[hash(displayName+meaning)%TRAITS.length],
       zodiac:zodiacFor(displayName)
     };
-    webResult={queryNorm:normalizeName(q),rawQuery:q,gender:g,detail};
-    webStatus="Exact name was not in the database, so this detail was found via web search.";
+    webResult={queryNorm:normalizeName(q),rawQuery:q,requestedGender:g,detail};
+    webStatus="Exact name was not in the database, so this detail was found via web search ("+source+").";
     render();
   }catch(e){
     if(token!==searchToken)return;
